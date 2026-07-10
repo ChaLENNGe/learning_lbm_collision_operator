@@ -9,6 +9,33 @@ using the dataset generated
 
 ![image](https://github.com/agabbana/learning_lbm_collision_operator/assets/90458863/7c9b7e56-819b-4bf6-adb2-1e32184d2711)
 
+## Headless scripts
+
+The notebooks are also available as headless CLI scripts (shared code lives in the
+`lbm/` package), suitable for running on a remote server without a display. Both a
+TensorFlow and a PyTorch implementation of the network are provided so the two
+frameworks can be compared. The environment is managed with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync
+
+# 1. generate the training dataset (defaults match the notebook: 100k samples)
+uv run create_trainset.py --n-samples 100000 --seed 42
+
+# 2. train the network (TensorFlow and/or PyTorch)
+uv run train_tf.py    --epochs 200 --seed 42
+uv run train_torch.py --epochs 200 --seed 42
+
+# 3. run the Taylor-Green vortex simulation with the trained network
+uv run simulate.py --backend tf
+uv run simulate.py --backend torch
+uv run simulate.py --backend bgk    # analytic BGK reference, no network needed
+```
+
+All outputs (datasets, weights, loss histories and decay plots as PNG) are written to
+`output/` by default; every script accepts `--help` for the full list of options.
+Add `--plot-fields` to `simulate.py` to also save per-dump velocity-field snapshots.
+
 
 ### How to cite this work
 

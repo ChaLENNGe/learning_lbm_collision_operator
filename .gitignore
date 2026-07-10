@@ -1,1 +1,9 @@
 context-private/
+.venv/
+__pycache__/
+output/
+*.npz
+*.hdf5
+*.keras
+*.pt
+*.tf/

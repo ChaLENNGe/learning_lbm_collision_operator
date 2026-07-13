@@ -87,7 +87,7 @@ def run_python(case, args):
             if step % args.fields_every == 0 or step == n_steps:
                 writer.record_fields(step, rho, u)
                 print(f"  step {step:7d} t={step*solver.units.dt:7.2f}s "
-                      f"cD={cD:8.4f} cL={cL:+8.5f} dP={dP:8.5f}")
+                      f"cD={cD:8.4f} cL={cL:+8.5f} dP={dP:8.5f}", flush=True)
             if step % args.f_every == 0 or step == n_steps:
                 writer.record_populations(step, solver.f_post)
 

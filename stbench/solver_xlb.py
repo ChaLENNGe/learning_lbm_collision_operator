@@ -135,7 +135,7 @@ def run_xlb(case, args):
                 u = np.moveaxis(np.asarray(u_dev), 0, -1)
                 writer.record_fields(step, rho, u)
                 print(f"  step {step:7d} t={step * units.dt:7.2f}s "
-                      f"cD={cD:8.4f} cL={cL:+8.5f} dP={dP:8.5f}")
+                      f"cD={cD:8.4f} cL={cL:+8.5f} dP={dP:8.5f}", flush=True)
             if step % args.f_every == 0 or step == n_steps:
                 f_np = np.moveaxis(np.asarray(f_0), 0, -1)[..., perm]
                 writer.record_populations(step, f_np)

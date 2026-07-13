@@ -135,7 +135,15 @@ class DataWriter:
 
         meta = dict(self.meta)
         meta["summary"] = self.summarize()
+
+        def numpy_scalar(o):
+            if isinstance(o, np.integer):
+                return int(o)
+            if isinstance(o, np.floating):
+                return float(o)
+            raise TypeError(f"not JSON serializable: {type(o)}")
+
         with open(base + ".json", "w") as fh:
-            json.dump(meta, fh, indent=2)
+            json.dump(meta, fh, indent=2, default=numpy_scalar)
 
         return base + ".npz", base + ".json"

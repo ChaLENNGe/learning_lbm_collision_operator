@@ -172,7 +172,7 @@ def discretize(case, N):
             pt = np.array([coords[a][flat[a]] for a in range(case.dim)])
             d2 = np.sum((pt - target) ** 2)
             if d2 < best_d2:
-                best, best_d2 = flat, d2
+                best, best_d2 = tuple(int(v) for v in flat), d2
         return best
 
     return Geometry(

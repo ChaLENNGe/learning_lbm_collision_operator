@@ -36,8 +36,41 @@ All outputs (datasets, weights, loss histories and decay plots as PNG) are writt
 `output/` by default; every script accepts `--help` for the full list of options.
 Add `--plot-fields` to `simulate.py` to also save per-dump velocity-field snapshots.
 
+## Schäfer-Turek benchmark data generator
 
-### How to cite this work
+`stbench/` contains an LBM simulator of the [Schäfer-Turek (1996) flow-around-a-cylinder
+benchmark](https://doi.org/10.1007/978-3-322-89849-4_39) for generating training data,
+in two implementations (pure numpy, and [XLB](https://github.com/Autodesk/XLB) on JAX)
+times two dimensionalities (D2Q9, D3Q19) — four generation combinations:
+
+```bash
+uv run generate_st_data.py --backend python --case 2D-1    # Re=20  steady
+uv run generate_st_data.py --backend python --case 3D-1Z   # Re=20  steady, 3D
+uv run generate_st_data.py --backend xlb    --case 2D-2    # Re=100 vortex shedding
+uv run generate_st_data.py --backend xlb    --case 3D-2Z   # Re=100 unsteady, 3D
+```
+
+Each run writes `output/st_<case>_<backend>.npz` + `.json` containing the benchmark
+quantities as time series (drag coefficient cD, lift coefficient cL, pressure
+difference dP, plus the raw force vector), field snapshots of every available
+physical quantity (density/pressure, velocity, and the raw post-collision
+distribution functions f), geometry masks, and full metadata (case, unit conversion
+factors, lattice scales). The data is self-contained: cD/cL can be recomputed from
+the f snapshots by momentum exchange, dP from the density fields, and the Strouhal
+number from the cL series —
+
+```bash
+uv run reconstruct_st_quantities.py output/st_2D1_python.npz
+```
+
+verifies exactly that against the exported series.
+
+Accuracy expectations: laptop-scale defaults (`--resolution 20`, i.e. 20 lattice
+nodes per cylinder diameter, staircase bounce-back cylinder) land within a few
+percent of the benchmark reference intervals (e.g. 2D-1 gives cD≈5.97 vs reference
+5.57-5.59); increase `--resolution` (and expect ~N^3(2D)/N^4(3D) cost growth) on a
+server for tighter agreement. Unsteady cases need `--t-end` well past the transient
+(tens of seconds of physical time) for clean cD_max/cL_max/St statistics.
 
 ```
 @article{toward-learning-lattice-boltzmann-collision-operators,

@@ -5,10 +5,17 @@ Maps the same case/geometry/units as the numpy solver onto XLB operators:
   inlet     ZouHeBC("velocity") with the parabolic profile
   outlet    ZouHeBC("pressure") with rho = 1
   walls     HalfwayBounceBackBC on the channel wall nodes
-  cylinder  HalfwayBounceBackBC on the cylinder nodes (own instance so the
-            MomentumTransfer operator can measure the force on it alone)
+  cylinder  HalfwayBounceBackBC on the cylinder nodes
 
 and writes the identical data schema via stbench.export.DataWriter.
+
+The cylinder force is computed with the same explicit momentum-exchange sum
+over fluid->cylinder cut links as the numpy solver, NOT with XLB's
+MomentumTransfer operator: for wall-mounted geometry the latter also counts
+missing directions that point into other solid nodes (the channel walls at
+the cylinder end caps, and solid-solid neighbors), reading stale populations
+there — in this 3D benchmark that overcounted the drag by ~1/N. In 2D the
+cylinder is fully surrounded by fluid and both formulations agree exactly.
 
 One backend difference vs the numpy solver, recorded in the metadata: there
 is no inflow ramp (the ZouHe profile is fixed at aux-init time), so the run
@@ -42,7 +49,6 @@ def run_xlb(case, args):
     from xlb.compute_backend import ComputeBackend
     from xlb.grid import grid_factory
     from xlb.operator.boundary_condition import HalfwayBounceBackBC, ZouHeBC
-    from xlb.operator.force import MomentumTransfer
     from xlb.operator.macroscopic import Macroscopic
     from xlb.operator.stepper import IncompressibleNavierStokesStepper
     from xlb.precision_policy import PrecisionPolicy
@@ -92,7 +98,6 @@ def run_xlb(case, args):
     )
     f_0, f_1, bc_mask, missing_mask = stepper.prepare_fields()
 
-    momentum_transfer = MomentumTransfer(bc_cylinder)
     macroscopic = Macroscopic(compute_backend=compute_backend,
                               precision_policy=precision_policy,
                               velocity_set=velocity_set)
@@ -101,10 +106,30 @@ def run_xlb(case, args):
     # exported populations are permuted to the schema's ordering so that the
     # reconstruction formula is backend-independent
     from stbench.lattice import D2Q9, D3Q19
-    ours = (D2Q9() if case.dim == 2 else D3Q19()).c
+    lat = D2Q9() if case.dim == 2 else D3Q19()
+    ours = lat.c
     xlb_c = np.asarray(velocity_set.c)                  # (d, Q)
     perm = np.array([int(np.where((xlb_c.T == ci).all(axis=1))[0][0])
                      for ci in ours])
+
+    # momentum exchange on the fluid->cylinder cut links, F = sum 2 f*_i c_i
+    # (f in XLB is (Q, *grid); link indices precomputed per direction)
+    grid_axes = tuple(range(case.dim))
+    link_idx = []
+    for i in range(lat.Q):
+        shift = tuple(int(-s) for s in lat.c[i])
+        mask = geo.fluid & np.roll(geo.obstacle, shift, grid_axes)
+        link_idx.append(tuple(jnp.asarray(w) for w in np.where(mask)))
+
+    import jax
+
+    @jax.jit
+    def cut_link_force(f):
+        F = jnp.zeros(case.dim)
+        for i in range(lat.Q):
+            fi = f[(perm[i], *link_idx[i])]
+            F = F + 2.0 * fi.sum() * jnp.asarray(ours[i], dtype=f.dtype)
+        return F
 
     writer = DataWriter(case,
                         {"solver": "stbench.solver_xlb (XLB, JAX)",
@@ -124,8 +149,7 @@ def run_xlb(case, args):
         f_0, f_1 = f_1, f_0        # the pull stepper writes the new state to f_1
 
         if step % args.series_every == 0 or step == n_steps:
-            force = np.asarray(
-                momentum_transfer(f_0, f_1, bc_mask, missing_mask))
+            force = np.asarray(cut_link_force(f_0))
             cD, cL = coefficients(force, case, units)
             rho_dev, u_dev = macroscopic(f_0)
             rho = np.asarray(rho_dev)[0]

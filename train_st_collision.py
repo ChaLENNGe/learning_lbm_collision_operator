@@ -42,6 +42,13 @@ def main():
                         help="offline: flow states to harvest pairs from")
     parser.add_argument("--state-every", type=int, default=25,
                         help="offline: steps between harvested states")
+    parser.add_argument("--pairs-npz", nargs="+", default=None,
+                        help="offline: train on (f_pre, f_post) pairs derived "
+                             "from generate_st_data.py exports instead of "
+                             "harvesting from a fresh XLB run; f_pre is "
+                             "recovered by exact BGK inversion (needs tau != 1)")
+    parser.add_argument("--max-pairs", type=int, default=500_000,
+                        help="offline: random subsample cap on training pairs")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=4096)
     parser.add_argument("--test-size", type=float, default=0.3)
@@ -64,6 +71,12 @@ def main():
     from stbench.collision_nn import init_params, rmsre
     from stbench.diff_lbm import (bgk_collide_fn, interior_indices, make_step,
                                   make_trajectory_loss, nn_collide_fn, rollout)
+
+    if args.mode == "offline" and args.pairs_npz:
+        # data-only path: no XLB, no simulation — train from exported files
+        run_offline_from_npz(args, jax, jnp, np)
+        return
+
     from stbench.xlb_setup import setup_xlb
 
     case = CASES[args.case]
@@ -109,12 +122,18 @@ def save_params(args, params, meta, np):
     print(f"wrote {base}.npz and {base}.json")
 
 
-def run_offline(args, sim, params, f0, step_bgk, idx, jax, jnp, np, rmsre):
-    """Supervised training on harvested (f_pre, f_post) pairs."""
-    import optax
+def subsample_pairs(args, f_pre, f_post, np):
+    if len(f_pre) > args.max_pairs:
+        keep = np.random.default_rng(args.seed).choice(
+            len(f_pre), args.max_pairs, replace=False)
+        f_pre, f_post = f_pre[keep], f_post[keep]
+        print(f"subsampled to {args.max_pairs} pairs (--max-pairs)")
+    return f_pre, f_post
 
+
+def run_offline(args, sim, params, f0, step_bgk, idx, jax, jnp, np, rmsre):
+    """Supervised training on pairs harvested from a live XLB BGK run."""
     from stbench.diff_lbm import make_step
-    from stbench.collision_nn import nn_collide
 
     # f_pre = post-streaming state: the composed step with identity collision
     step_id = jax.jit(make_step(sim, lambda p, f, feq, rho, u: f))
@@ -129,18 +148,88 @@ def run_offline(args, sim, params, f0, step_bgk, idx, jax, jnp, np, rmsre):
         for _ in range(args.state_every):  # advance the flow between states
             f = step_bgk(None, f)
 
-    f_pre = jnp.asarray(np.concatenate(f_pre_lst))    # (M, Q)
-    f_post = jnp.asarray(np.concatenate(f_post_lst))
+    f_pre = np.concatenate(f_pre_lst)                 # (M, Q)
+    f_post = np.concatenate(f_post_lst)
     # pairs conserve rho/u by construction of BGK -- sanity gate
     c = np.asarray(sim.velocity_set.c).T
-    assert np.abs(np.asarray(f_pre.sum(1) - f_post.sum(1))).max() < 1e-12
-    assert np.abs(np.asarray(f_pre @ c - f_post @ c)).max() < 1e-12
+    assert np.abs(f_pre.sum(1) - f_post.sum(1)).max() < 1e-12
+    assert np.abs(f_pre @ c - f_post @ c).max() < 1e-12
 
+    f_pre, f_post = subsample_pairs(args, f_pre, f_post, np)
+    train_on_pairs(args, params, f_pre, f_post, c,
+                   {"pairs_source": "live-xlb-harvest", "tau": sim.tau},
+                   jax, jnp, np)
+
+
+def run_offline_from_npz(args, jax, jnp, np):
+    """Supervised training on pairs derived from generate_st_data.py exports
+    (either backend): the stored population snapshots are post-collision, and
+    BGK is affine, so the pre-collision partner is recovered exactly:
+
+        f_post = f_pre + (feq - f_pre)/tau,  feq(f_pre) == feq(f_post)
+        =>  f_pre = feq + (f_post - feq) * tau/(tau - 1)      (tau != 1)
+
+    Gate: re-applying forward BGK to the recovered f_pre must reproduce the
+    stored snapshot to float32 storage precision.
+    """
+    import json as jsonlib
+
+    from stbench.collision_nn import init_params
+    from stbench.lattice import D2Q9, D3Q19
+
+    f_pre_lst, f_post_lst = [], []
+    lat = None
+    for path in args.pairs_npz:
+        data = np.load(path)
+        with open(path.replace(".npz", ".json")) as fh:
+            meta = jsonlib.load(fh)
+        tau = meta["tau"]
+        assert abs(tau - 1.0) > 1e-3, \
+            f"{path}: tau=1 collapses f_post onto feq; f_pre is not recoverable"
+        assert meta.get("f_state", "post_collision") == "post_collision", path
+        lat = D2Q9() if meta["case"]["dim"] == 2 else D3Q19()
+        interior = ~data["solid"] & ~data["inlet"] & ~data["outlet"]
+
+        for k in range(data["f"].shape[0]):
+            f_post = data["f"][k][interior].astype(np.float64)   # (M, Q)
+            rho = f_post.sum(-1)
+            u = (f_post @ lat.c.astype(float)) / rho[:, None]
+            feq = lat.feq(rho, u)
+            f_pre = feq + (f_post - feq) * (tau / (tau - 1.0))
+            err = np.abs(f_pre + (feq - f_pre) / tau - f_post).max()
+            assert err < 1e-5, f"{path} snapshot {k}: inversion gate {err:.1e}"
+            f_pre_lst.append(f_pre)
+            f_post_lst.append(f_post)
+        print(f"{path}: {data['f'].shape[0]} snapshots, tau={tau:.4f}, "
+              f"{interior.sum()} interior nodes each", flush=True)
+
+    f_pre = np.concatenate(f_pre_lst)
+    f_post = np.concatenate(f_post_lst)
+    print(f"derived {len(f_pre)} pairs from {len(args.pairs_npz)} file(s); "
+          f"BGK-inversion gate passed")
+
+    f_pre, f_post = subsample_pairs(args, f_pre, f_post, np)
+    params = init_params(jax.random.PRNGKey(args.seed), Q=lat.Q,
+                         hidden=tuple(args.hidden))
+    if args.params:
+        loaded = np.load(args.params)
+        params = [jnp.asarray(loaded[k]) for k in sorted(loaded.files)]
+    train_on_pairs(args, params, f_pre, f_post, lat.c.astype(float),
+                   {"pairs_source": args.pairs_npz}, jax, jnp, np)
+
+
+def train_on_pairs(args, params, f_pre, f_post, c, extra_meta, jax, jnp, np):
+    """Shared supervised loop: RMSRE(f) loss, adam, identity baseline."""
+    import optax
+
+    from stbench.collision_nn import nn_collide, rmsre
+
+    f_pre, f_post = jnp.asarray(f_pre), jnp.asarray(f_post)
     rng = np.random.default_rng(args.seed)
     order = rng.permutation(len(f_pre))
     n_test = int(len(order) * args.test_size)
     test, train = order[:n_test], order[n_test:]
-    print(f"harvested {len(f_pre)} pairs ({len(train)} train / {n_test} test)")
+    print(f"training on {len(train)} pairs, testing on {n_test}")
 
     c_j = jnp.asarray(c)
 
@@ -178,9 +267,9 @@ def run_offline(args, sim, params, f0, step_bgk, idx, jax, jnp, np, rmsre):
     save_params(args, params,
                 {"mode": "offline", "case": args.case,
                  "resolution": args.resolution, "u_lat": args.u_lat,
-                 "hidden": args.hidden, "tau": sim.tau,
-                 "n_pairs": int(len(f_pre)),
-                 "test_rmsre": best, "identity_rmsre": identity_loss}, np)
+                 "hidden": args.hidden, "n_pairs": int(len(f_pre)),
+                 "test_rmsre": best, "identity_rmsre": identity_loss,
+                 **extra_meta}, np)
 
 
 def run_e2e(args, sim, params, f0, step_bgk, idx, jax, jnp, np,

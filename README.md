@@ -72,6 +72,29 @@ percent of the benchmark reference intervals (e.g. 2D-1 gives cD≈5.97 vs refer
 server for tighter agreement. Unsteady cases need `--t-end` well past the transient
 (tens of seconds of physical time) for clean cD_max/cL_max/St statistics.
 
+### Training collision operators on the benchmark (XLB, differentiable)
+
+`train_st_collision.py` trains a JAX neural collision operator (per-node MLP on
+density-normalized populations with an exact density/momentum conservation
+projection, task01's RMSRE loss on f) directly on Schäfer-Turek flow:
+
+```bash
+# supervised on (f_pre, f_post) pairs harvested from an XLB BGK run of the case
+uv run train_st_collision.py --mode offline --case 2D-1
+
+# differentiable end-to-end: gradients through a full LBM rollout (XLB JAX
+# operators composed into a pure step so parameters stay trainable)
+uv run train_st_collision.py --mode e2e --case 2D-1 --params output/st_collision_offline_2D1.npz
+```
+
+The e2e pipeline re-composes XLB's own stream/BC/collision operators into a pure
+`step(params, f)` (verified to reproduce the XLB stepper to 1e-15 with BGK) and
+takes `jax.grad` of a trajectory loss against a BGK reference rollout — the
+machinery for training collision operators *in situ*. The CPU defaults are a
+demonstration (offline beats the identity-collision baseline; e2e shows stable,
+finite gradients and decreasing loss); production training belongs on a server,
+ideally with JAX on GPU.
+
 ```
 @article{toward-learning-lattice-boltzmann-collision-operators,
   title={Towards learning Lattice Boltzmann collision operators},

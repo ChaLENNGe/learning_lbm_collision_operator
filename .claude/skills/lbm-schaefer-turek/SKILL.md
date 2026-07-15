@@ -1,6 +1,6 @@
 ---
 name: lbm-schaefer-turek
-description: Know-how for LBM simulation of the Schäfer-Turek cylinder benchmark and for working with the XLB library (JAX backend). Use when extending stbench/ (new cases, backends, resolutions), generating ST training data, debugging XLB (ZouHe profiles, stepper buffer swap, warp shim, MomentumTransfer pitfalls), validating an LBM solver against benchmark reference values, or reconstructing cD/cL/dP/St from exported data.
+description: Know-how for LBM simulation of the Schäfer-Turek cylinder benchmark, for working with the XLB library (JAX backend), and for differentiable LBM / neural collision-operator training through XLB. Use when extending stbench/ (new cases, backends, resolutions), generating ST training data, debugging XLB (ZouHe profiles, stepper buffer swap, warp shim, MomentumTransfer pitfalls), validating an LBM solver against benchmark reference values, reconstructing cD/cL/dP/St from exported data, or training collision operators (offline on f pairs or end-to-end through rollouts).
 ---
 
 # LBM Schäfer-Turek benchmark + XLB know-how
@@ -124,7 +124,50 @@ Everything below cost real debugging time; check here before fighting XLB.
    as traced ARGUMENTS, not live as attributes on a jit-static operator object
    (attributes are baked constants; gradients silently zero).
 
-## Part 3 — performance notes (CPU)
+## Part 3 — differentiable LBM / training collision operators through XLB
+
+From task03 (`context/task03-plan.md`; modules `stbench/xlb_setup.py`,
+`stbench/collision_nn.py`, `stbench/diff_lbm.py`, `train_st_collision.py`).
+
+1. **The jit-static-params trap (the core insight).** XLB's stepper jits with
+   `self` static, so any parameters stored on an operator object are baked
+   constants: the code runs, gradients are silently zero. To train anything
+   inside the loop, re-compose the stepper's OWN operator instances
+   (stepper.stream / .macroscopic / .equilibrium / the BC objects) into a pure
+   `step(params, f)` where params are traced arguments. XLB's JAX operator
+   implementations are pure in their array arguments, so this "just works".
+2. **Verify the composition before training on it**: with BGK plugged in, the
+   composed step must reproduce the XLB stepper bit-for-bit (pull order:
+   stream -> STREAMING BCs -> moments -> collide -> update_bc_auxilary_data /
+   COLLISION BCs). We matched to 1e-15 over 50 steps. Any silent ordering
+   mistake would otherwise be laundered into the trained operator.
+3. **prepare_fields() is single-shot** — BCs consume their indices during mask
+   construction; a second call raises AttributeError. Copy the initial f
+   (`jnp.array(f_0)`) if you need to restart from t=0.
+4. **Free pair harvesting**: pre/post collision pairs come from the composed
+   step itself — identity collision plug-in gives f_pre (stream+BC only), BGK
+   plug-in gives f_post. Gate: pairs must conserve rho/u to ~1e-12.
+5. **Neural collision operator**: per-node MLP on density-normalized f with a
+   closed-form conservation projection (subtract the density/momentum moments
+   of df; the Gram matrix of {1, c_a} is diagonal for D2Q9/D3Q19, so
+   coefficients are 1/Q and 1/sum(c_a^2)). Conservation then holds exactly for
+   ANY parameters — never rely on the loss to learn it.
+6. **Baselines matter**: benchmark flows are near-equilibrium, so the identity
+   collision is a strong baseline (RMSRE ~6.6e-3 on 2D-1 at N=8). A short
+   demo run can show decreasing loss yet still lose to identity; batch 512 /
+   60 epochs beat it (4.4e-3). Always report the identity baseline next to
+   the trained loss.
+7. **E2E rollout training**: `lax.scan` the step, RMSRE trajectory loss vs a
+   BGK reference restricted to interior fluid nodes (exclude BC-managed
+   inlet/outlet planes), `jax.value_and_grad` through the whole rollout.
+   Health checks each iter: loss and global grad norm finite; grad norm
+   stable across iters (no explosion through K steps). Backward memory grows
+   with rollout length x grid — keep K modest on CPU, scale on GPU.
+8. **Loss masking mechanics**: precompute interior-node index arrays once
+   (np.where -> jnp arrays) and gather inside the jitted loss; boolean-mask
+   indexing inside jit would force dynamic shapes.
+
+## Part 4 — performance notes (CPU)
 
 - numpy backend: ~10 ms/step at 441×84 (2D N=20); 3D N=8 ≈ 0.3 s/step. XLB JAX
   CPU is comparable at these sizes; both are memory-bandwidth toys compared to

@@ -18,6 +18,7 @@ dependencies = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-m 'not validation and not model'"
 markers = [
     "validation: slow physics validation vs Schaefer-Turek references (V3)",

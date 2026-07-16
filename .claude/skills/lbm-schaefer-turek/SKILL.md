@@ -51,6 +51,11 @@ the practical correctness signal.
 
 ### Verification ladder (each step gates a commit)
 
+The ladder below is now codified as the tiered pytest suite in `tests/`
+(design + rationale: `docs/VV_DESIGN.md`): `pytest` = V1+V2 commit gate,
+`-m validation` = V3 benchmark validation, `-m model` (+`ST_MODEL_NPZ`) = V4
+neural-operator gates. Extend the suite rather than re-running ad-hoc checks.
+
 1. Lattice moments: Σw=1, Σw·c=0, Σw·cc = cs²I; opposite table; feq moments exact.
 2. Unit round-trips + Re invariance across unit systems.
 3. Geometry: staircase area/volume vs analytic (<1%), profile mean = Ubar,

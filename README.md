@@ -95,6 +95,20 @@ demonstration (offline beats the identity-collision baseline; e2e shows stable,
 finite gradients and decreasing loss); production training belongs on a server,
 ideally with JAX on GPU.
 
+### Verification & validation
+
+Tiered V&V suite (design and rationale in [docs/VV_DESIGN.md](docs/VV_DESIGN.md)):
+
+```bash
+uv run pytest                                  # V1+V2: exact physics contracts +
+                                               #   solver verification (~20 s, commit gate)
+uv run pytest -m validation                    # V3: benchmark validation vs the 1996
+                                               #   reference values (~10 min, data gate)
+ST_MODEL_NPZ=path/to/model.npz \
+uv run pytest -m model                         # V4: neural-operator gates: conservation,
+                                               #   beats-identity, Taylor-Green stability
+```
+
 ```
 @article{toward-learning-lattice-boltzmann-collision-operators,
   title={Towards learning Lattice Boltzmann collision operators},

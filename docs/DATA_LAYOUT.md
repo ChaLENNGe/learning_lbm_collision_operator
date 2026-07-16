@@ -26,7 +26,11 @@ is a few GB against 160 GB free — alert threshold if it ever exceeds 20 GB).
 │   │                           #   warm-started from xlb-offline
 │   └── from-baseline-data/     # trained on pairs derived from data/baseline/*.npz
 │                               #   via exact BGK inversion (--pairs-npz)
-└── logs/                       # stdout of every generation/training run
+├── eval/                       # evaluate_collision_model.py results:
+│                               #   eval_tg_*  Taylor-Green decay vs BGK/analytic
+│                               #   eval_st_*  in-situ benchmark cD/dP vs BGK
+│                               #   (.json metrics + .png plots per run)
+└── logs/                       # stdout of every generation/training/eval run
 ```
 
 ## File contents
